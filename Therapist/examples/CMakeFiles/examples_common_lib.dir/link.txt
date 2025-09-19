@@ -1,0 +1,2 @@
+/usr/bin/ar qc libexamples_common_lib.a CMakeFiles/examples_common_lib.dir/examples_common.cpp.o
+/usr/bin/ranlib libexamples_common_lib.a
