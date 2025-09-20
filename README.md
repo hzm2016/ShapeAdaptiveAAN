@@ -5,8 +5,14 @@ cmake -DFranka_DIR=~/libfranka/build -DCMAKE_BUILD_TYPE=Release
 
 make  
 
-# opencv issue 
-export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libffi.so.7  
+---
+
+## ⚙️ Installation
+Clone the repo:
+```bash
+git clone https://github.com/your-username/ShapeAdaptiveAAN.git
+cd ShapeAdaptiveAAN
+
 
 # run franka control code   
 python franka_writing_ctl.py    

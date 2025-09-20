@@ -1,4 +1,5 @@
-import numpy as np        
+import numpy as np   
+from numpy.fft import rfft, rfftfreq        
 import math       
 import os    
 import scipy.io as scio       
@@ -7,14 +8,12 @@ import time
 import glob     
 import scipy      
 import argparse      
-
 import matplotlib    
 from matplotlib.pyplot import title          
 import seaborn as sns         
 from scipy.io import loadmat         
-
 from sklearn.metrics import mean_squared_error         
-import pandas as pd   
+import pandas as pd     
 
 from kmp.demo_GMR import *     
 # from .utils_functions import *      
@@ -22,7 +21,6 @@ from kmp.demo_GMR import *
 # from utils.gmr_mean_mapping import GmrMeanMapping    
 # from utils.gmr_kernels import Gmr_based_kernel
 # from GMRbasedGP.plot_functions import *    
-
 
 matplotlib.rcParams['pdf.fonttype'] = 42    
 matplotlib.rcParams['ps.fonttype']  = 42   
@@ -41,7 +39,6 @@ sns.set_theme(style="ticks", font_scale=1.6, rc=custom_params)
 # sns.set(font_scale=1.5)     
 np.set_printoptions(precision=4)          
 from cps.reps import *           
-from numpy.fft import rfft, rfftfreq
 
 # X_LIM = [-21.0, 21.0]   
 # Y_LIM = [-21.0, 21.0]   
