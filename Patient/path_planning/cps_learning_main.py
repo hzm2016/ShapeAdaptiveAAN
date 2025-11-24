@@ -6,7 +6,9 @@ import ctypes
 import time     
 import glob     
 import scipy      
-import argparse        
+import argparse      
+
+import matplotlib    
 from matplotlib.pyplot import title          
 import seaborn as sns         
 from scipy.io import loadmat         
@@ -14,13 +16,28 @@ from scipy.io import loadmat
 from sklearn.metrics import mean_squared_error         
 import GPy     
        
+
 from kmp.demo_GMR import *     
 # from .utils_functions import *      
-from utils.gp_coregionalize_with_mean_regression import GPCoregionalizedWithMeanRegression
-from utils.gmr_mean_mapping import GmrMeanMapping    
-from utils.gmr_kernels import Gmr_based_kernel
-from GMRbasedGP.plot_functions import *    
+# from utils.gp_coregionalize_with_mean_regression import GPCoregionalizedWithMeanRegression
+# from utils.gmr_mean_mapping import GmrMeanMapping    
+# from utils.gmr_kernels import Gmr_based_kernel
+# from GMRbasedGP.plot_functions import *    
 
+
+matplotlib.rcParams['pdf.fonttype'] = 42    
+matplotlib.rcParams['ps.fonttype']  = 42   
+# matplotlib.rcParams['text.usetex'] = True     
+
+################################# 
+plt.rcParams['font.weight']      = 'bold'   
+plt.rcParams['axes.labelweight'] = 'bold'     
+
+sns.set(palette="muted", font_scale=1.4, color_codes=True)     
+custom_params = {"axes.spines.right": False, "axes.spines.top": False} 
+# sns.set_style("white")   
+# custom_params = {"axes.spines.right": False, "axes.spines.top": False}    
+sns.set_theme(style="ticks", font_scale=1.5, rc=custom_params) 
 
 # sns.set(font_scale=1.5)     
 np.set_printoptions(precision=4)          
@@ -38,6 +55,7 @@ Y_LIM = [0.35, 0.75]
 
 # X_LIM = [-17.0, 17.0]   
 # Y_LIM = [-17.0, 17.0]    
+font_size = 18
 
 sigma_scale = np.array([[40, 1], [1, 40]])       
 # sigma_scale = np.array([[1, 1], [1, 1]])      
@@ -50,12 +68,45 @@ color_list = ["#9b59b6", "#3498db", "#95a5a6", "#e74c3c", "#34495e", "#2ecc71"]
 color_viapoints_list = ["#FFB6C1", "#FFC0CB", "#DC143C", "#FFF0F5", "#DB7093", "#FF69B4"]      
 
 
+def plot_force_episode(
+    force_data=None,  
+    T_s       =0.001,
+    fig_name  =None
+):   
+    plt.figure(figsize=(6, 3))   
+    
+    time_data = np.arange(0, force_data.shape[0]*T_s, T_s)       
+    plt.plot(time_data, force_data[:, 0], color=color_list[0], linewidth=2.5, label=r'$F_x$')    
+    plt.plot(time_data, force_data[:, 1], color=color_list[1], linewidth=2.5, label=r'$F_y$')    
+    plt.ylabel('Force [N]', fontsize=font_size)         
+    plt.xlabel('Time [s]', fontsize=font_size)         
+             
+    plt.xlim([0, time_data[-1]])        
+    # plt.ylim(Y_LIM)        
+    # axes.invert_yaxis()        
+    
+    plt.legend(
+        loc="upper left", 
+        bbox_to_anchor=(0.0, 1.25), 
+        handlelength=1.5, 
+        frameon=False, 
+        ncol=3, 
+        columnspacing=0.5, 
+        handletextpad=0.4
+    )         
+    plt.locator_params(nbins=3)    
+    plt.tick_params(labelsize=font_size)    
+    plt.tight_layout()    
+    plt.savefig('../data/figures/' + fig_name + '.pdf', bbox_inches='tight', dpi=1000, pad_inches=0.0)    
+    plt.show()
+
 
 def plot_via_points(
     ref_data=None,     
     real_data=None,   
     nb_via_points=None,   
-    via_points=None,   
+    via_points=None, 
+    via_index_list=None,   
     nb_samples=None,   
     mu_gmr=None,   
     mu_kmp=None,   
@@ -72,13 +123,18 @@ def plot_via_points(
     end=None,   
     x_lim=X_LIM,   
     y_lim=Y_LIM,  
+    y_label='Y[mm]', 
+    x_label='X[mm]',
     font_name='G',    
     save_fig=None,    
-    fig_path=None    
+    fig_path=None, 
+    fig_name=''    
 ):   
-    plt.figure(figsize=(8, 8))     
+    plt.figure(figsize=(5, 5))     
     axes = plt.gca()    
     
+    nb_via_index = [0, 199, 399, 599, 799]  
+     
     ##################  obs set  ###################### 
     if obs_center is not None:   
         draw_circle_obs = plt.Circle(obs_center, obs_r, fill=True, color=mycolors['lb'], alpha=0.6, label='c_'+str(obs_center))      
@@ -89,9 +145,12 @@ def plot_via_points(
 
     ##################  ref data  ######################
     if ref_data is not None:   
-        nb_data = int(real_data.shape[0]//nb_samples)    
-        for i in range(1, nb_samples):   
-            plt.plot(ref_data[(i-1)*nb_data:i*nb_data, 0], ref_data[(i-1)*nb_data:i*nb_data, 1], color="black", linewidth=3)      
+        # nb_data = int(real_data.shape[0]//nb_samples)    
+        # for i in range(1, nb_samples):   
+        #     plt.plot(ref_data[(i-1)*nb_data:i*nb_data, 0], ref_data[(i-1)*nb_data:i*nb_data, 1], 
+        #              color="black", linewidth=3, label=r'$x_r$')       
+        plt.plot(ref_data[:, 0], ref_data[:, 1], color="black", linewidth=3, label=r'$x_r$')        
+        # plt.scatter(ref_data[via_index_list, 0], ref_data[via_index_list, 1], color=[0.83, 0.06, 0.06], marker='o', s=80)   
 
     #################  real data  ######################    
     if real_data is not None:    
@@ -103,16 +162,23 @@ def plot_via_points(
         X = real_data[:, 0]        
         Y = real_data[:, 1]        
         # plt.plot(X, Y, linewidth=1.5, color=[.7, .7, .7])    
-        for p in range(nb_samples):         
-            plt.plot(X[p * nb_data:(p + 1) * nb_data], Y[p * nb_data:(p + 1) * nb_data], color=[.7, .7, .7])    
-            plt.plot(X[p * nb_data], Y[p * nb_data], color=[.7, .7, .7], marker='o')    
-
+        for p in range(nb_samples):    
+            if p == 0:    
+                plt.plot(X[p * nb_data:(p + 1) * nb_data], Y[p * nb_data:(p + 1) * nb_data], color=[.7, .7, .7], label=r'$x_t$')    
+            else:
+                plt.plot(X[p * nb_data:(p + 1) * nb_data], Y[p * nb_data:(p + 1) * nb_data], color=[.7, .7, .7])   
+            
+            # plt.plot(X[p * nb_data], Y[p * nb_data], color=[.7, .7, .7], marker='o')    
+            # plt.scatter(real_data[nb_via_index, 0], real_data[nb_via_index, 1], color='red', marker='X', s=80, label='start-points') 
+            
     ################## trajectory deformation ##########    
     if mu_gmr is not None:      
-        plt.plot(mu_gmr[:, 0], mu_gmr[:, 1], color=[0.20, 0.94, 0.54], linewidth=3)      
-        # plot_gmm(mu_gmr[:, :2], sigma_gmr[:, :2, :2], alpha=0.02, color=[0.20, 0.93, 0.54])     
+        plt.plot(mu_gmr[:, 0], mu_gmr[:, 1], color=[0.20, 0.94, 0.54], linewidth=3)    
+        plt.scatter(mu_gmr[via_index_list, 0], mu_gmr[via_index_list, 1], color=[0.83, 0.06, 0.06], marker='o', s=80)   
+          
+        plot_gmm(mu_gmr[:, :2], sigma_gmr[:, :2, :2] * 0.1, alpha=0.02, color=[0.20, 0.93, 0.54])     
         # plot_gmm(mu_gmr[:, :2], sigma_gmr[:, :2, :2], alpha=0.5, color=[0.20, 0.93, 0.54])     
-        plot_gmm(np.array(gmr_model.mu)[:, 1:], np.array(gmr_model.sigma)[:, 1:, 1:], alpha=0.6, color=[0.1, 0.34, 0.73])     
+        # plot_gmm(np.array(gmr_model.mu)[:, 1:], np.array(gmr_model.sigma)[:, 1:, 1:], alpha=0.6, color=[0.1, 0.34, 0.73])     
 
         # # pred value  
         # plt.scatter(mu_kmp[0, 0], mu_kmp[0, 1], color='black', marker='X', s=80, label='start-points')   
@@ -140,7 +206,6 @@ def plot_via_points(
 
         plt.scatter(Y_obs[:, 0], Y_obs[:, 1], color=[0, 0, 0], zorder=60, s=100)   
         
-    
     if start != None:   
         # plot force    
         plt.arrow(start[0], start[1], end[0]-start[0], end[1]-start[1], fc='k', ec='k', 
@@ -154,30 +219,40 @@ def plot_via_points(
         # plt.scatter(via_points[0, 0], via_points[0, 1], color=[0.64, 0., 0.65], marker='X', s=80, label='via-points')     
         for via_index in range(0, nb_via_points):  
             # plt.plot(mu_posterior[i][0], mu_posterior[i][1], color=[0.64, 0., 0.65], linewidth=1.5)  
-            plt.scatter(via_points[via_index, 0], via_points[via_index, 1], color=color_viapoints_list[via_index], marker='X', s=80, label='v_' + str(via_index))        
-        
+            if via_index == 0:    
+                plt.scatter(via_points[via_index, 0], via_points[via_index, 1], color=color_viapoints_list[via_index], marker='X', s=80, label=r'$x_v$')   
+            else: 
+                plt.scatter(via_points[via_index, 0], via_points[via_index, 1], color=color_viapoints_list[via_index], marker='X', s=80)        
+
         # plt.text(via_points[1, 0] - 5.0, via_points[1, 1] + 0.5, r'$t_s$', size=font_size)   
         # plt.text(via_points[-2, 0] + 2.0, via_points[-2, 1] + 0.5, r'$t_e$', size=font_size)   
 
-    plt.ylabel("Y[mm]", fontsize=font_size)         
-    plt.xlabel("X[mm]", fontsize=font_size)         
+    plt.ylabel(y_label, fontsize=font_size)         
+    plt.xlabel(x_label, fontsize=font_size)         
              
-    plt.xlim(x_lim)        
-    plt.ylim(y_lim)        
-    axes.invert_yaxis()       
+    # plt.xlim(x_lim)        
+    # plt.ylim(y_lim)        
+    # axes.invert_yaxis()        
     
-    plt.legend()      
+    plt.legend(
+        loc="upper left", 
+        bbox_to_anchor=(0.0, 1.2), 
+        handlelength=1.5, 
+        # framealpha=0.8, 
+        frameon=False, 
+        ncol=4, 
+        columnspacing=0.5, 
+        handletextpad=0.4
+    )         
     plt.locator_params(nbins=3)    
     plt.tick_params(labelsize=font_size)    
     plt.tight_layout()   
 
     if save_fig:   
-        print(fig_path + '/' + font_name + '.pdf')    
-        plt.savefig(fig_path + '/' + font_name + '.pdf', bbox_inches='tight', pad_inches=0.0)    
+        print(fig_path + '/' + fig_name + '.pdf')    
+        plt.savefig(fig_path + '/' + fig_name + '.pdf', bbox_inches='tight', dpi=1000, pad_inches=0.0)    
     
     plt.show()     
-    # plt.pause(10)     
-    # plt.close(all)      
 
 
 def gmr_mu_sigma(  
@@ -415,7 +490,6 @@ def gmr_gp_mu_sigma(
     return mu_gp_rshp, sigma_gp_rshp, mu_posterior  
 
 
-
 class cps_training():     
     def __init__(self, omega_dim=None, context_dim=None, R_min=3.0, R_max=5.0, R=22.5, 
                  nb_data=200, dt=0.01, nb_samples=5, nb_states=10, 
@@ -551,6 +625,35 @@ class cps_training():
         self.sigma_gmm = np.array(self.gmr_model.sigma)[:, 1:, 1:]     
         return self.real_data     
 
+    def generate_trajectory_from_obs(
+        self, 
+        via_time=None, 
+        via_points=3.0, 
+        via_var_list=1E-4, 
+        via_index_list=5 
+    ):  
+        Xt = self.dt * np.arange(self.nb_data)[:, None]     
+
+        #### kmp ####    
+        self.mu_kmp, self.sigma_kmp = kmp_mu_sigma(
+            Xt=Xt,   
+            mu_gmr=self.mu_gmr,    
+            sigma_gmr=self.sigma_gmr,            
+            via_time=via_time,     
+            via_index_list=via_index_list,     
+            via_points=via_points,       
+            via_var_list=via_var_list,      
+            nb_data=self.nb_data,  
+            dt=self.dt,     
+            lambda_1=self.lambda_1,      
+            lambda_2=self.lambda_2,            
+            kh=self.kh,     
+            output_dim=self.output_dim,      
+            dim=self.dim          
+        )   
+
+        return self.mu_kmp, self.sigma_kmp     
+        
     def trajectory_generation(self, param=None, t_s=None, F_h=None):     
         param_value = self.param * (self.Omega_max - self.Omega_min) + self.Omega_min    
         delta_t = param_value[0]     
@@ -637,8 +740,6 @@ class cps_training():
         return 1    
 
 
-
-
 if __name__ == "__main__":   
     parser = argparse.ArgumentParser()     
 
@@ -672,15 +773,19 @@ if __name__ == "__main__":
     parser.add_argument('--data_name', type=str, default='', help='choose index first !!!!')      
     parser.add_argument('--sample_num', type=int, default=5000, help='choose index first !!!!')      
     parser.add_argument('--input_dim', type=int, default=1, help='choose index first !!!!')      
-    parser.add_argument('--output_dim', type=int, default=2, help='load reference trajectory !!!')     
+    parser.add_argument('--output_dim', type=int, default=2, help='load reference trajectory !!!')      
     parser.add_argument('--dim', type=int, default=1, help='via num !!!')     
-    parser.add_argument('--Omega_dim', type=int, default=2, help='via num !!!')    
-    parser.add_argument('--context_dim', type=int, default=3, help='via num !!!')    
-    parser.add_argument('--via_num', type=int, default=5, help='via num !!!')     
-    parser.add_argument('--dt', type=float, default=0.01, help='choose mode first !!!!')       
-    parser.add_argument('--lambda_1', type=float, default=1.0, help='lambda_1 !!!')    
-    parser.add_argument('--lambda_2', type=float, default=20.0, help='lambda_2 !!!')    
-    parser.add_argument('--kh', type=float, default=20.0, help='lambda_2 !!!')    
+    parser.add_argument('--Omega_dim', type=int, default=2, help='via num !!!')      
+    parser.add_argument('--context_dim', type=int, default=3, help='via num !!!')      
+    parser.add_argument('--via_num', type=int, default=5, help='via num !!!')      
+    parser.add_argument('--dt', type=float, default=0.01, help='choose mode first !!!!')     
+      
+    # parser.add_argument('--lambda_1', type=float, default=0.1, help='lambda_1 !!!')    
+    # parser.add_argument('--lambda_2', type=float, default=10.0, help='lambda_2 !!!')    
+    # parser.add_argument('--kh', type=float, default=3, help='kh !!!')    
+    parser.add_argument('--lambda_1', type=float, default=1, help='lambda_1 !!!')    
+    parser.add_argument('--lambda_2', type=float, default=60.0, help='lambda_2 !!!')    
+    parser.add_argument('--kh', type=float, default=2.5, help='kh !!!')    
 
     parser.add_argument('--save_fig', type=int, default=1, help='choose index first !!!!')     
     parser.add_argument('--fig_path', type=str, default='./wrist_paper', help='choose index first !!!!')    
@@ -691,45 +796,225 @@ if __name__ == "__main__":
 
     args = parser.parse_args()     
 
-    if args.mode==0:   
-        control_mode = "zero_force"    
-    elif args.mode==1:    
-        control_mode = "motion"  
-    elif args.mode==2:    
-        control_mode= "assistive_force"    
-    else:   
-        control_mode = "zero_force"    
 
-    flag = "_baletral_motion_demo_" + args.flag   
-
-    # trajectory_theta_t_list = np.loadtxt(args.root_path + "/" + args.folder + "/wrist_encoder" + flag + ".txt",  delimiter=',', skiprows=1)  
-    # trajectory_torque_t_list = np.loadtxt(args.root_path + "/" + args.folder + "/wrist_torque" + flag + ".txt",  delimiter=',', skiprows=1)   
-    # trajectory_kinematics_t_list = np.loadtxt(args.root_path + "/" + args.folder + "/wrist_kinematics" + flag + ".txt",  delimiter=',', skiprows=1)  
-    # trajectory_iter_t_list = np.loadtxt(args.root_path + "/" + args.folder + "/wrist_iteration" + flag + ".txt",  delimiter=',', skiprows=1)  
-
-    data = loadmat("./data/2Dletters/B.mat")
-    demos = [d['pos'][0][0].T for d in data['demos'][0]]
-    demos_array = np.array(demos)
-    nb_samples, nb_data, dim = demos_array.shape
-    real_path = demos_array.reshape(nb_samples * nb_data, dim)
+    # path_pattern  = 'triangle' 
+    path_pattern  = 'rectangle'    
     
-    fig_path = args.root_path + '/fig/' + control_mode        
-
+    iteration_index = 3   
+    distance_list   = [0.3, 0.4, 0.5, 0.6]  
+    
+    real_path = np.loadtxt("../data/data_" + path_pattern + "/downsample_five_" + str(iteration_index) + ".txt", delimiter=',', skiprows=0)  
+    # real_path = real_path * 100 - np.array([20.0, 0.0])  
+    print("data path :", real_path.shape)   
+    # path_ref  = np.loadtxt("../data/data_" + path_pattern + "/reference_" + str(distance_list[iteration_index]) + ".txt", delimiter=',', skiprows=0)  
+    # print("data path :", path_ref.shape)   
+    path_ref  = np.loadtxt("../data/data_" + path_pattern + "/reference_" + str(distance_list[3]) + ".txt", delimiter=',', skiprows=0)  
+    print("data path :", path_ref.shape)  
+    
+    ##############################################################
+    # real_path = np.loadtxt("../data/data_" + path_pattern + "/MovingData_" + str(distance_list[iteration_index]) + ".txt", delimiter=',', skiprows=0)  
+    # print("data path :", real_path.shape)   
+    # path_ref  = np.loadtxt("../data/data_" + path_pattern + "/reference_" + str(distance_list[iteration_index]) + ".txt", delimiter=',', skiprows=0)  
+    # print("data path :", path_ref.shape)  
+    # force_path = np.loadtxt("../data/data_force/data_" + path_pattern + "/force_" + str(distance_list[iteration_index]) + ".txt", delimiter=',', skiprows=0)[::10, :] 
+    
+    # plot_force_episode(
+    #     force_data=force_path,   
+    #     T_s       =0.001, 
+    #     fig_name  ="episodic_force_" + path_pattern + "_" + str(iteration_index) +".pdf"  
+    # )   
+    # print("data path :", force_path.shape)      
+    
+    ##############################################################
     cps_obs = cps_training(
         omega_dim=args.Omega_dim, context_dim=args.context_dim, R_min=3.0, R_max=5.0, R=22.5,  
         nb_data=args.nb_data, dt=args.dt, input_dim=args.input_dim, output_dim=args.output_dim, dim=args.dim, nb_samples=args.nb_samples, nb_states=args.nb_states, 
         via_num=args.via_num, lambda_1=args.lambda_1, lambda_2=args.lambda_2, kh=args.kh
     )   
-
-    cps_obs.preference_encoding(real_path)          
-
-    # learning_parameters = {'batch_size': 64, 'state_dim': 11, 'action_dim': 5, "output_dim": 1, "num_hiddens": 180, "num_layers": 3}   
-
-    N_I = 40    
-    start_index = 80       
-    t_s = start_index * args.dt     
-    inter_force = np.tile(np.array([0, -1, 1]), (args.nb_data, 1))      
-    cps_obs.trajectory_generation(param=np.array([0.4, 12.2]), t_s=t_s, F_h=inter_force)       
+    cps_obs.preference_encoding(real_path)    
     
-    # cps_obs.select_context()    
-    cps_obs.visualization()     
+    ########################## for triangle ###################### 
+    # via_num = 4  
+    # # print(path_ref[149, :]) 
+    # mid_point_list = [[0.35, 0.0164]] 
+    # # mid_point_list = [[35, 1.64]] 
+    # mid_index = 149 
+    # via_index_list = [0, 100, mid_index, 199]      
+    # # via_time = [t_s, t_s + cps_training.dt, t_v, t_e-cps_training.dt, t_e]   
+    # # via_time = np.array(via_index_list)/cps_obs.T * cps_obs.dt   
+    # via_time = np.array(via_index_list)/cps_obs.nb_data * cps_obs.T   
+    # via_points = np.zeros((via_num, 2))    
+    # via_var_list = []   
+    # for index in range(via_num):    
+    #     via_index = via_index_list[index]    
+    #     via_points[index, :cps_obs.output_dim] = cps_obs.mu_gmr[via_index, :cps_obs.output_dim]        
+    #     via_var = 1E-6 * np.eye(cps_obs.output_dim)      
+    #     via_var_list.append(via_var)    
+    #     if index == 2:    
+    #         via_points[index, :cps_obs.output_dim] = mid_point_list[0]  
+    #         via_var = 0.001 * np.eye(cps_obs.output_dim)  
+    #         # via_var = cps_obs.sigma_gmr[via_index, :, :]       
+    #         via_var_list.append(via_var)        
+    #         print("via var :\n", via_var)        
+            
+    ########################## for rectangle #####################
+    via_num = 5  
+    mid_point_list = [[0.35, 0.0164]] 
+    # mid_point_list = [[35, 1.64]] 
+    # mid_index = 149 
+    # via_index_list = [0, 80, 110, 180, 199]  # interation 0; 
+    # via_index_list = [0, 80, 130, 170, 199]  # interation 1; 
+    via_index_list = [0, 60, 100, 160, 199]  # interation 2; 
+    # via_index_list = [0, 80, 110, 180, 199]  # interation 3;       
+    # via_time = [t_s, t_s + cps_training.dt, t_v, t_e-cps_training.dt, t_e]   
+    # via_time = np.array(via_index_list)/cps_obs.T * cps_obs.dt   
+    via_time = np.array(via_index_list)/cps_obs.nb_data * cps_obs.T   
+    via_points = np.zeros((via_num, 2))    
+    via_var_list = []   
+    for index in range(via_num):    
+        via_index = via_index_list[index]    
+        via_points[index, :cps_obs.output_dim] = cps_obs.mu_gmr[via_index, :cps_obs.output_dim]        
+        via_var = 1E-6 * np.eye(cps_obs.output_dim)      
+        via_var_list.append(via_var)    
+        
+        # if index == 2:    
+        #     via_points[index, :cps_obs.output_dim] = mid_point_list[0]  
+        #     via_var = 0.001 * np.eye(cps_obs.output_dim)  
+        #     # via_var = cps_obs.sigma_gmr[via_index, :, :]       
+        #     via_var_list.append(via_var)        
+        #     print("via var :\n", via_var)     
+    
+    # interation 0; 
+    # via_points[1, :cps_obs.output_dim] = [0.2, 0.2] 
+    # via_points[2, :cps_obs.output_dim] = [0.35, 0.2] 
+    # via_points[3, :cps_obs.output_dim] = [0.35, -0.2]   
+    
+    # interation 1; 
+    # via_points[1, :cps_obs.output_dim] = [0.2, 0.2] 
+    # via_points[2, :cps_obs.output_dim] = [0.45, 0.2] 
+    # via_points[3, :cps_obs.output_dim] = [0.45, -0.2]   
+    
+    # interation 2; 
+    via_points[1, :cps_obs.output_dim] = [0.2, 0.2]  
+    via_points[2, :cps_obs.output_dim] = [0.55, 0.2]  
+    via_points[3, :cps_obs.output_dim] = [0.55, -0.2]   
+    
+    # via_num = 1  
+    # # mid_point_list = [[15, 1.64]]   
+    # mid_point_list = [[0.35, 0.0164]] 
+    # mid_index = 150
+    # via_index_list = [mid_index]      
+
+    # # via_time = [t_s, t_s + cps_training.dt, t_v, t_e-cps_training.dt, t_e]   
+    
+    # via_time = np.array(via_index_list)/cps_obs.nb_data * cps_obs.T   
+    # print("via_time :", via_time)    
+    # via_points = np.zeros((via_num, 2))   
+    # via_points[0, :cps_obs.output_dim] = mid_point_list[0]   
+    # via_var = 1E-5 * np.eye(cps_obs.output_dim)   
+    # via_var_list = []     
+    # via_var_list.append(via_var)       
+
+    cps_obs.generate_trajectory_from_obs(
+        via_time=via_time, 
+        via_points=via_points, 
+        via_var_list=via_var_list, 
+        via_index_list=via_index_list
+    )   
+    
+    fig_name = path_pattern + '_' + str(iteration_index)    
+    plot_via_points(
+        ref_data=path_ref,       
+        real_data=real_path,   
+        nb_via_points=via_num,     
+        via_points=np.array(via_points),  
+        via_index_list=via_index_list,       
+        nb_samples=args.nb_samples,    
+        mu_gmr=cps_obs.mu_gmr,    
+        mu_kmp=cps_obs.mu_kmp,     
+        sigma_gmr=cps_obs.sigma_gmr,        
+        sigma_kmp=cps_obs.sigma_kmp,       
+        gmr_model=cps_obs.gmr_model,     
+        Y_obs=None,   
+        mu_posterior=None,   
+        mu_gp_rshp=None,    
+        sigma_gp_rshp=None,    
+        obs_center=None,     
+        obs_r=None,     
+        start=None,  
+        end=None,   
+        x_lim=[0.1, 0.7],   
+        y_lim=[-0.3, 0.3],   
+        x_label='x[m]', 
+        y_label='y[m]',   
+        save_fig=True,    
+        fig_path='../data/figures', 
+        fig_name=fig_name      
+    )   
+    
+    # plot_via_points(
+    #     ref_data=path_ref,       
+    #     real_data=real_path,   
+    #     nb_via_points=via_num,     
+    #     via_points=np.array(via_points),  
+    #     via_index_list=via_index_list,       
+    #     nb_samples=args.nb_samples,    
+    #     mu_gmr=cps_obs.mu_gmr,    
+    #     mu_kmp=None,     
+    #     sigma_gmr=cps_obs.sigma_gmr,        
+    #     sigma_kmp=cps_obs.sigma_kmp,       
+    #     gmr_model=cps_obs.gmr_model,     
+    #     Y_obs=None,   
+    #     mu_posterior=None,   
+    #     mu_gp_rshp=None,    
+    #     sigma_gp_rshp=None,    
+    #     obs_center=None,     
+    #     obs_r=None,     
+    #     start=None,  
+    #     end=None,   
+    #     x_lim=[0.1, 0.7],   
+    #     y_lim=[-0.3, 0.3],   
+    #     x_label='x[m]', 
+    #     y_label='y[m]',   
+    #     save_fig=True,    
+    #     fig_path='../data/figures', 
+    #     fig_name=fig_name      
+    # )   
+    
+    # plot_via_points(
+    #     ref_data=path_ref,       
+    #     real_data=real_path,   
+    #     nb_via_points=via_num,     
+    #     via_points=np.array(via_points),  
+    #     via_index_list=via_index_list,       
+    #     nb_samples=3,   
+    #     mu_gmr=None,    
+    #     mu_kmp=None,      
+    #     sigma_gmr=cps_obs.sigma_gmr,        
+    #     sigma_kmp=cps_obs.sigma_kmp,       
+    #     gmr_model=cps_obs.gmr_model,     
+    #     Y_obs=None,   
+    #     mu_posterior=None,   
+    #     mu_gp_rshp=None,    
+    #     sigma_gp_rshp=None,    
+    #     obs_center=None,     
+    #     obs_r=None,     
+    #     start=None,  
+    #     end=None,   
+    #     x_lim=[0.1, 0.7],   
+    #     y_lim=[-0.3, 0.3],   
+    #     x_label='x[m]', 
+    #     y_label='y[m]',   
+    #     save_fig=True,    
+    #     fig_path='../data/figures', 
+    #     fig_name=fig_name      
+    # )           
+
+    # # # learning_parameters = {'batch_size': 64, 'state_dim': 11, 'action_dim': 5, "output_dim": 1, "num_hiddens": 180, "num_layers": 3}   
+    # # N_I = 40    
+    # # start_index = 80       
+    # # t_s = start_index * args.dt     
+    # # inter_force = np.tile(np.array([0, -1, 1]), (args.nb_data, 1))      
+    # # cps_obs.trajectory_generation(param=np.array([0.4, 12.2]), t_s=t_s, F_h=inter_force)       
+    # # # cps_obs.select_context()    
+    # # cps_obs.visualization()     

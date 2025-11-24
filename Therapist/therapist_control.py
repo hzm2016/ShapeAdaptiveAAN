@@ -61,18 +61,12 @@ if __name__ == "__main__":
     therapist = franka_therapist.FrankaTherapist(300, 100, 5)
 
     home_joint_state = np.ascontiguousarray([-0.0154657,-1.20477,-0.00326696,-2.04404,-0.0405798,0.821991,0.760124], dtype=np.float64)
-    # start_joint_state = np.ascontiguousarray([0, -3.1415/4, 0, -3 * 3.1415/4, 0, 3.1415/2, 3.1415/4], dtype=np.float64)
-    start_joint_state = np.ascontiguousarray([0.0214362,-0.787464,-0.516277,-2.30206,-0.342168,1.6003,0.365886], dtype=np.float64) # ee_pos = 0.263322,-0.23495,0.573791
+    start_joint_state = np.ascontiguousarray([-0.0796158,-1.03227,-0.44562,-2.50472,-0.355657,1.55412,0.370643], dtype=np.float64) # ee_pos = 0.2,-0.2,0.55
     speed_factor = 0.2
-    traj_desire = np.loadtxt("./trajectory/rectangle_trajectory.txt", delimiter=',')
-
-    Data_list = []
 
     move_to_start = therapist.move_to_target(start_joint_state ,speed_factor)
 
-    follow = therapist.move_follow(800,50,traj_desire)
-
-    move_to_home = therapist.move_to_target(home_joint_state ,speed_factor)
+    follow = therapist.move_follow(600,20)
 
 
     

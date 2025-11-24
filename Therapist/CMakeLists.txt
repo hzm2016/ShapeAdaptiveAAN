@@ -19,7 +19,7 @@ include_directories(${ZMQ_INCLUDE_DIRS})
 link_directories(${ZMQ_LIBRARY_DIRS})
 add_definitions(${ZMQ_CFLAGS_OTHER})
 
-set(pybind11_DIR "/home/jiacheng/miniconda3/envs/tele/lib/python3.9/site-packages/pybind11/share/cmake/pybind11")
+set(pybind11_DIR "/home/"Usrname"/miniconda3/envs/tele/lib/python3.9/site-packages/pybind11/share/cmake/pybind11") # Change the usrname
 find_package(pybind11 CONFIG REQUIRED)
 add_subdirectory(examples)
 

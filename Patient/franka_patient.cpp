@@ -56,24 +56,118 @@ sigint_q_step(int dummy)
         run_on = 0;   
 }  
 
-Eigen::VectorXd zmq_data_recv(7); 
-std::mutex zmq_mutex;
+static zmq::context_t zmq_ctx(1);
 
-void zmq_receive_thread() {
-    zmq::context_t context(1);
-    zmq::socket_t subscriber(context, ZMQ_SUB);
-    subscriber.connect("tcp://10.157.174.209:6001");
-    subscriber.setsockopt(ZMQ_SUBSCRIBE, "", 0);
+static zmq::socket_t sub_socket(zmq_ctx, zmq::socket_type::sub);
+static zmq::socket_t pub_socket(zmq_ctx, zmq::socket_type::pub);
 
-    while (true) {
+static std::atomic<bool> zmq_running{false};
+
+// Receive data
+static Eigen::VectorXd recv_data = Eigen::VectorXd::Zero(7);
+static std::mutex recv_mutex;
+
+// Wait for sending
+static Eigen::VectorXd send_data = Eigen::VectorXd::Zero(7);
+static std::mutex send_mutex;
+
+// ========== SUB ==========
+void init_zmq_sub(const std::string& address) {
+    sub_socket.setsockopt(ZMQ_RCVHWM,1);
+    sub_socket.connect(address);
+    sub_socket.set(zmq::sockopt::subscribe, "");
+    sub_socket.set(zmq::sockopt::rcvtimeo, 10); 
+}
+
+// ========== PUB ==========
+void init_zmq_pub(const std::string& address) {
+    pub_socket.setsockopt(ZMQ_SNDHWM,1);
+    pub_socket.bind(address);
+    pub_socket.set(zmq::sockopt::linger, 0);
+}
+
+// ========== Receive ==========
+void recv_thread_func() {
+    while (zmq_running) {
         zmq::message_t msg;
-        subscriber.recv(msg);  // 阻塞等待消息
-        Eigen::VectorXd recv_vec(7);
-        memcpy(recv_vec.data(), msg.data(), 7 * sizeof(double));
+        bool got_new = false;
 
-        std::lock_guard<std::mutex> lock(zmq_mutex);
-        zmq_data_recv = recv_vec;
+        while (true) {
+            auto res = sub_socket.recv(msg, zmq::recv_flags::dontwait);
+            if (!res) break; 
+
+            if (msg.size() == 7 * sizeof(double)) {
+                const double* pdata = reinterpret_cast<const double*>(msg.data());
+                Eigen::VectorXd tmp = Eigen::Map<const Eigen::VectorXd>(pdata, 7);
+
+                {
+                    std::lock_guard<std::mutex> lock(recv_mutex);
+                    recv_data = tmp;  
+                }
+                got_new = true;
+            }
+        }
+
+        if (!got_new) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
+}
+
+// ========== Sending ==========
+void send_thread_func() {
+    while (zmq_running) {
+        Eigen::VectorXd tmp(7);
+        {
+            std::lock_guard<std::mutex> lock(send_mutex);
+            tmp = send_data; 
+        }
+
+        zmq::message_t msg(tmp.size() * sizeof(double));
+        memcpy(msg.data(), tmp.data(), msg.size());
+
+        try {
+            pub_socket.send(msg, zmq::send_flags::dontwait);
+        } catch (const zmq::error_t& e) {
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// ========== API：get receive data ==========
+Eigen::VectorXd get_latest_recv() {
+    std::lock_guard<std::mutex> lock(recv_mutex);
+    return recv_data;
+}
+
+// ========== API：update data to send ==========
+void update_send_data(const Eigen::VectorXd& data) {
+    std::lock_guard<std::mutex> lock(send_mutex);
+    send_data = data;
+}
+
+// ========== start and stop ==========
+static std::thread recv_thread;
+static std::thread send_thread;
+
+void start_zmq() {
+    zmq_running = true;
+    recv_thread = std::thread(recv_thread_func);
+    send_thread = std::thread(send_thread_func);
+}
+
+void stop_zmq() {
+    std::cout << "Stopping ZMQ..." << std::endl;
+    zmq_running = false;
+    if (recv_thread.joinable()) recv_thread.join();
+    if (send_thread.joinable()) send_thread.join();
+    try { sub_socket.close(); } catch (...) {}
+    try { pub_socket.close(); } catch (...) {}
+    // sub_socket.close();
+    // pub_socket.close();
+    // zmq_ctx.close();
+    std::cout << "ZMQ stopped." << std::endl;
 }
 
 
@@ -83,7 +177,7 @@ public:
         double input_translation_stiffness,       
         double input_rotation_stiffness,
         double input_null_space_stiffness    
-    ) : robot("192.168.3.101"), model(robot.loadModel())  
+    ) : robot("192.168.3.101"), model(robot.loadModel())  // Change to robot’s real IP
     {
         // franka::Gripper gripper("172.16.0.2");       
         // model(robot.loadModel());      
@@ -127,6 +221,12 @@ public:
         // cout << "current position :" << current_position << endl;   
         // cout << "current orientation :" << current_orientation.coeffs() << endl;  
         cout << "current position :" << robot_state.row(0) << endl;   
+
+        init_zmq_sub("tcp://10.157.174.112:6001");
+        init_zmq_pub("tcp://*:6002");
+
+        start_zmq();
+
     }   
 
     ///////////////////// functions ////////////////////
@@ -203,7 +303,9 @@ public:
         Eigen::VectorXd home_joint_state,      
         double speed_factor      
     )   
-    {
+    {   
+        send_data.setZero();
+        Eigen::VectorXd zmq_data = Eigen::VectorXd::Zero(7);
         try {   
             std::array<double, 7> q_goal;   
 
@@ -223,7 +325,9 @@ public:
             robot.control(motion_generator);     
             std::cout << "Moving finished" << std::endl;    
 
-            std::tie(robot_state, robot_joint_state) = get_current_state();  
+            std::tie(robot_state, robot_joint_state) = get_current_state();
+
+            // update_send_data(zmq_data);
   
 
         } catch (franka::Exception const& e){
@@ -235,15 +339,16 @@ public:
 
 
     MatrixXd move_collect(            
-        MatrixXd target_position_list
-        // MatrixXd desire_position_list
+        MatrixXd target_position_list,
+        MatrixXd desire_position_list
 
     )   
     {   
         N = target_position_list.rows();
-        Eigen::MatrixXd collect_data(N,6);      
+        // N = desire_position_list.rows();
+        Eigen::MatrixXd collect_data(N,11);      
         collect_data.setZero();
-        const double translational_stiffness{800.0};
+        const double translational_stiffness{1000.0};
         const double rotational_stiffness{50.0};
         Eigen::MatrixXd stiffness(6, 6), damping(6, 6);
         stiffness.setZero();
@@ -257,19 +362,14 @@ public:
         
         stiffness(0,0) =200;
         stiffness(1,1) =200;
-        damping(0,0) =20;
-        damping(1,1) =20;
+        damping(0,0) =10;
+        damping(1,1) =10;
 
-        // cout<<"stiffness: "<<stiffness<<endl;
-        
-        // ZMQ Publish
-        zmq::context_t context_pub(1);
-        zmq::socket_t pub_socket(context_pub, ZMQ_PUB);
-        pub_socket.bind("tcp://0.0.0.0:6001"); 
+        zmq_running = true;
+        recv_data.setZero();
+        send_data.setZero();
 
-        // double time_pat = 0;
-
-        // std::thread receiver(zmq_receive_thread);
+        double time_therapist = 0;
 
         try {
             // franka::Robot robot("172.16.0.2");    
@@ -289,7 +389,228 @@ public:
             Eigen::Quaterniond orientation_d = current_orientation;          
             franka::Torques zero_torques{{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};   
 
-            Eigen::VectorXd zmq_data = Eigen::VectorXd::Zero(5);      
+            Eigen::VectorXd zmq_data = Eigen::VectorXd::Zero(7);      
+
+            Eigen::MatrixXd jacobian_transpose_pinv(6, 7);      
+            jacobian_transpose_pinv.setZero();      
+            Eigen::MatrixXd Null_mat;      
+            Eigen::VectorXd null_vect(7);      
+            null_vect.setZero();     
+
+            Eigen::Matrix<double, 7, 1> q_d_nullspace_;     
+            // set initial state   
+            q_d_nullspace_ << 0, -3.1415/4, 0, -3 * 3.1415/4, 0, 3.1415/2, 3.1415/4;    
+
+            Eigen::VectorXd tau_nullspace(7), tau_joint_limit(7);    
+            tau_nullspace.setZero();     
+            tau_joint_limit.setZero();     
+
+            // set collision behavior
+            robot.setCollisionBehavior({{1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0}},
+                                        {{1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0}},
+                                        {{1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0}},
+                                        {{1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0}});   
+   
+
+            void (*sig_h)(int) = sigint_q_step;       
+
+            int index = 0;    
+            int clear = 0;
+            const std::array< double, 3> gravity_earth = { {0., 0., -9.81}};    
+            //////////////////////////////////////////////////////////
+            // define callback for the torque control loop  
+            ////////////////////////////////////////////////////////// 
+            std::function<franka::Torques(const franka::RobotState&, franka::Duration)>    
+                impedance_control_callback = [&](const franka::RobotState& robot_state,
+                                                    franka::Duration period) -> franka::Torques {
+
+
+
+                time += period.toSec();    
+                // cout << "Time :" << time << endl;   /////////  0.001s  /////////
+
+                // get state variables    
+                std::array<double, 7> gravity_array = model.gravity(robot_state);     
+                std::array<double, 7> coriolis_array = model.coriolis(robot_state);   
+                std::array<double, 42> jacobian_array = model.zeroJacobian(franka::Frame::kEndEffector, robot_state); 
+                std::array<double, 49> mass_array = model.mass(robot_state);
+
+                // convert to Eigen     
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> gravity(gravity_array.data());    
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> coriolis(coriolis_array.data());    
+                Eigen::Map<const Eigen::Matrix<double, 6, 7>> jacobian(jacobian_array.data());
+                Eigen::Map<const Eigen::Matrix<double, 7, 7>> Mass(mass_array.data());    
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> q(robot_state.q.data());    
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> dq(robot_state.dq.data());     
+                Eigen::Affine3d transform(Eigen::Matrix4d::Map(robot_state.O_T_EE.data()));     
+                Eigen::Vector3d position(transform.translation());       
+                Eigen::Quaterniond orientation(transform.rotation());       
+
+                // tau 
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> tau_J_d(robot_state.tau_J_d.data());  
+                Eigen::Map<const Eigen::Matrix<double, 7, 1>> ext_tau(robot_state.tau_ext_hat_filtered.data());     
+                Eigen::Map<const Eigen::Matrix<double, 6, 1>> ee_f(robot_state.O_F_ext_hat_K.data()); 
+
+                /////////////////////////////////////////////////////////////////
+                int safe_index = std::min(index, N-1);
+                ////////////////////////////////////////////////////////////
+          
+                position_d << target_position_list.row(safe_index)(0),
+                            target_position_list.row(safe_index)(1),
+                            target_position_list.row(safe_index)(2);
+               
+                error.head(3) << position - position_d;  
+
+                // orientation error
+                // "difference" quaternion   
+                if (orientation_d.coeffs().dot(orientation.coeffs()) < 0.0) 
+                {
+                    orientation.coeffs() << -orientation.coeffs();   
+                }   
+
+                // "difference" quaternion   
+                Eigen::Quaterniond error_quaternion(orientation.inverse() * orientation_d);      
+                error.tail(3) << error_quaternion.x(), error_quaternion.y(), error_quaternion.z();    
+
+                // Transform to base frame   
+                error.tail(3) << -transform.rotation() * error.tail(3);         
+                 
+                // compute control   
+                Eigen::VectorXd tau_task(7), tau_d(7);        
+                
+                signal(SIGINT, sig_h);     
+
+                /////////////// ZMQ //////////////////////
+                
+                Eigen::VectorXd recv_data= get_latest_recv();
+
+
+                if(index >= N+90 && index <= N+93 )          
+                {   
+                    clear = 1;
+                }
+                else{
+                    clear = 0;
+                }
+                
+                zmq_data(0) = position(0);
+                zmq_data(1) = position(1);
+                zmq_data(2) = desire_position_list.row(safe_index)(0);
+                zmq_data(3) = desire_position_list.row(safe_index)(1);
+                zmq_data(4) = clear;
+                zmq_data(5) = recv_data(0);
+                zmq_data(6) = recv_data(1);
+
+                update_send_data(zmq_data);
+                ///////////////////////////////////////////////////////////// 
+
+                tau_task = jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
+                
+                // ########## NULL space ##############
+                Eigen::MatrixXd Mass_C = (jacobian * Mass.inverse() * jacobian.transpose()).inverse();
+                Eigen::MatrixXd Nullspace = Eigen::MatrixXd::Identity(7, 7) - Mass.inverse() * jacobian.transpose() * Mass_C * jacobian; 
+            
+                tau_d << tau_task + 1.0 * Nullspace.transpose() * (q_d_nullspace_ - q);
+                tau_d << saturateTorqueRate(tau_d, tau_J_d);
+
+                Eigen::VectorXd vel = jacobian * dq;
+
+                // Output
+                if(index<N){
+                    collect_data.row(index).head(3) = position;
+                    collect_data.row(index).segment(3,3) = ee_f.head(3);
+                    collect_data.row(index).segment(6,3) = vel.head(3);
+                    collect_data.row(index).segment(9,2) = recv_data.head(2);
+                    
+                }
+
+                /////////////////// output torque /////////////////////
+                std::array<double, 7> tau_d_array{};    
+                Eigen::VectorXd::Map(&tau_d_array[0], 7) = tau_d;       
+
+                ////////////////////////////////////////////////
+                index = index + 1;    
+
+                franka::Torques cmd{tau_d_array};     
+
+                if(run_on == 0)    
+                {
+                    std::cout << std::endl << "Finished motion by the user !!!" << std::endl;   
+                    return franka::MotionFinished(cmd);   
+                }    
+
+                if(index >= N+100)          
+                {   
+                    clear = 0;
+                    std::cout << std::endl << "Collection Finished" << std::endl;   
+                    return franka::MotionFinished(cmd);  
+                }
+                
+                return cmd;
+                     
+        };   
+            robot.control(impedance_control_callback); 
+            robot.automaticErrorRecovery();   
+        } catch (franka::Exception const& e) {
+            std::cout << e.what() << std::endl;   
+            return collect_data;
+        }
+
+        robot.automaticErrorRecovery();
+        return collect_data;
+    }
+
+    MatrixXd zero_force(            
+        // MatrixXd target_position_list,
+        MatrixXd desire_position_list
+
+    )   
+    {   
+        // N = target_position_list.rows();
+        N = desire_position_list.rows();
+        Eigen::MatrixXd collect_data(N,11);      
+        collect_data.setZero();
+        const double translational_stiffness{1000.0};
+        const double rotational_stiffness{50.0};
+        Eigen::MatrixXd stiffness(6, 6), damping(6, 6);
+        stiffness.setZero();
+        stiffness.topLeftCorner(3, 3) << translational_stiffness * Eigen::MatrixXd::Identity(3, 3);
+        stiffness.bottomRightCorner(3, 3) << rotational_stiffness * Eigen::MatrixXd::Identity(3, 3);
+        damping.setZero();
+        damping.topLeftCorner(3, 3) << 1.8 * sqrt(translational_stiffness) *
+                                        Eigen::MatrixXd::Identity(3, 3);
+        damping.bottomRightCorner(3, 3) << 1.8 * sqrt(rotational_stiffness) *
+                                            Eigen::MatrixXd::Identity(3, 3);
+        
+        stiffness(0,0) =0;
+        stiffness(1,1) =0;
+        damping(0,0) =10;
+        damping(1,1) =10;
+
+        zmq_running = true;
+        recv_data.setZero();
+        send_data.setZero();
+
+        double time_therapist = 0;
+
+        try { 
+            setDefaultBehavior(robot);      
+
+            size_t count = 0;     
+            double time = 0.0;        
+
+            state_t = robot.readOnce();   
+
+            // equilibrium point is the initial position   
+            Eigen::Affine3d current_transform(Eigen::Matrix4d::Map(state_t.O_T_EE.data()));      
+            Eigen::Vector3d current_position(current_transform.translation());      
+            Eigen::Quaterniond current_orientation(current_transform.rotation());      
+
+            Eigen::Vector3d position_d = current_position;          
+            Eigen::Quaterniond orientation_d = current_orientation;          
+            franka::Torques zero_torques{{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};   
+
+            Eigen::VectorXd zmq_data = Eigen::VectorXd::Zero(7);      
 
             Eigen::MatrixXd jacobian_transpose_pinv(6, 7);      
             jacobian_transpose_pinv.setZero();      
@@ -316,6 +637,7 @@ public:
             void (*sig_h)(int) = sigint_q_step;       
 
             int index = 0;    
+            int clear = 0;
             const std::array< double, 3> gravity_earth = { {0., 0., -9.81}};    
             //////////////////////////////////////////////////////////
             // define callback for the torque control loop  
@@ -324,28 +646,22 @@ public:
                 impedance_control_callback = [&](const franka::RobotState& robot_state,
                                                     franka::Duration period) -> franka::Torques {
 
-                ///////////////////////////////////////////////////////////////// 
-                // ZMQ receive
-                // Eigen::VectorXd recv_data(7);
-                // recv_data.setZero();
-                // {
-                //     std::lock_guard<std::mutex> lock(zmq_mutex);
-                //     recv_data = zmq_data_recv;
-                // }
-                // // cout<<"zmq_receive:"<<recv_data<<endl;
 
-                // time += period.toSec();    
+
+                time += period.toSec();    
                 // cout << "Time :" << time << endl;   /////////  0.001s  /////////
 
                 // get state variables    
                 std::array<double, 7> gravity_array = model.gravity(robot_state);     
                 std::array<double, 7> coriolis_array = model.coriolis(robot_state);   
-                std::array<double, 42> jacobian_array = model.zeroJacobian(franka::Frame::kEndEffector, robot_state);   
+                std::array<double, 42> jacobian_array = model.zeroJacobian(franka::Frame::kEndEffector, robot_state); 
+                std::array<double, 49> mass_array = model.mass(robot_state);
 
                 // convert to Eigen     
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> gravity(gravity_array.data());    
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> coriolis(coriolis_array.data());    
-                Eigen::Map<const Eigen::Matrix<double, 6, 7>> jacobian(jacobian_array.data());    
+                Eigen::Map<const Eigen::Matrix<double, 6, 7>> jacobian(jacobian_array.data());
+                Eigen::Map<const Eigen::Matrix<double, 7, 7>> Mass(mass_array.data());    
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> q(robot_state.q.data());    
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> dq(robot_state.dq.data());     
                 Eigen::Affine3d transform(Eigen::Matrix4d::Map(robot_state.O_T_EE.data()));     
@@ -355,41 +671,13 @@ public:
                 // tau 
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> tau_J_d(robot_state.tau_J_d.data());  
                 Eigen::Map<const Eigen::Matrix<double, 7, 1>> ext_tau(robot_state.tau_ext_hat_filtered.data());     
-                Eigen::Map<const Eigen::Matrix<double, 6, 1>> ee_f(robot_state.O_F_ext_hat_K.data());     
+                Eigen::Map<const Eigen::Matrix<double, 6, 1>> ee_f(robot_state.O_F_ext_hat_K.data()); 
+
                 /////////////////////////////////////////////////////////////////
                 int safe_index = std::min(index, N-1);
-                int clear = 0;
-                if(index>N){
-                    clear = 1;
-                }
+                ////////////////////////////////////////////////////////////
 
-                // ZMQ send
-                /////////////////////////////////////////////////////////////  
-                // Eigen::VectorXd vel = jacobian * dq;
-                // // position_d = position;
-                  
-                zmq_data(0) = position(0);
-                zmq_data(1) = position(1);
-                // zmq_data(2) = desire_position_list.row(safe_index)(0);
-                // zmq_data(3) = desire_position_list.row(safe_index)(1);
-                zmq_data(4) = clear;
-                // zmq_data(5) = ee_f(1);
-                // zmq_data(6) = time;
-
-                // std::string serializedData(reinterpret_cast<const char*>(zmq_data.data()), zmq_data.size()*sizeof(double));
-                // zmq::message_t zmqMessage(serializedData.size());
-                // memcpy(zmqMessage.data(), serializedData.data(), serializedData.size());
-                // pub_socket.send(zmqMessage, zmq::send_flags::none);
-          
-                ////////////////////////////////////////////////////////////c
-                // cout<<"zmq:"<<zmq_data<<endl;
-                position_d << target_position_list.row(safe_index)(0),
-                            target_position_list.row(safe_index)(1),
-                            target_position_list.row(safe_index)(2);
-                // cout<<safe_index<<endl;
-                
-
-                // Eigen::Matrix<double, 6, 1> error;     
+                Eigen::Matrix<double, 6, 1> error;     
                 error.head(3) << position - position_d;  
 
                 // orientation error
@@ -410,84 +698,55 @@ public:
                 Eigen::VectorXd tau_task(7), tau_d(7);        
                 
                 signal(SIGINT, sig_h);     
-        
-                tau_task << jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
-                // Eigen::VectorXd f_back(6);
-                // f_back.setZero();
+
+                /////////////// ZMQ //////////////////////
                 
-                // if (recv_data.isZero()) {  
-                //     tau_task = jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
-                // } 
-                // else if (time_pat == recv_data(6)) {
-                //     tau_task = jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
-                // } 
-                // else{
-                //     double fx = recv_data(4);
-                //     double fy = recv_data(5);
-                //     f_back << fx, fy, 0, 0, 0, 0;
-                //     // cout<<"fx: "<<fx<<endl;
-                //     tau_task = -jacobian.transpose() * f_back + jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
-                // }     
-
-                // time_pat = recv_data(6);
-
-                // tau_task << 0, 0, 0, 0, 0, 0, 0;
+                Eigen::VectorXd recv_data= get_latest_recv();
                 
-                // // NULL space 
-                // pseudoinverse for nullspace handling    
-                // kinematic pseuoinverse   
-                Eigen::JacobiSVD<Eigen::MatrixXd> svd(jacobian.transpose(), Eigen::ComputeFullU | Eigen::ComputeFullV); 
-                Eigen::JacobiSVD<Eigen::MatrixXd>::SingularValuesType sing_vals_ = svd.singularValues();  
-                Eigen::MatrixXd S_ = jacobian.transpose();     
-                double lambda_ = 0.2;   
-                S_.setZero();   
-                for (int i = 0; i < sing_vals_.size(); i++)
-                    S_(i, i) = (sing_vals_(i)) / (sing_vals_(i) * sing_vals_(i) + lambda_ * lambda_);
+                zmq_data(0) = position(0);
+                zmq_data(1) = position(1);
+                zmq_data(2) = desire_position_list.row(safe_index)(0);
+                zmq_data(3) = desire_position_list.row(safe_index)(1);
+                zmq_data(4) = clear;
+                zmq_data(5) = recv_data(0);
+                zmq_data(6) = recv_data(1);
 
-                jacobian_transpose_pinv = svd.matrixV() * S_.transpose() * svd.matrixU().transpose();    
-                Null_mat=(Eigen::MatrixXd::Identity(7, 7) -jacobian.transpose() * jacobian_transpose_pinv);  
-                null_vect.setZero();   
-                null_vect(0)=(q_d_nullspace_(0) - q(0));  
-                null_vect(1)=(q_d_nullspace_(1) - q(1));  
-                null_vect(2)=(q_d_nullspace_(2) - q(2));   
-                null_vect(3)=(q_d_nullspace_(3) - q(3));
-                null_vect(4)=(q_d_nullspace_(4) - q(4));
-                null_vect(5)=(q_d_nullspace_(5) - q(5));
-                null_vect(6)=(q_d_nullspace_(6) - q(6));      
+                update_send_data(zmq_data);
+                ///////////////////////////////////////////////////////////// 
 
-                // nullspace PD control with damping ratio = 1  
-                tau_nullspace << (Eigen::MatrixXd::Identity(7, 7) -
-                                    jacobian.transpose() * jacobian_transpose_pinv) *
-                                    (nullspace_stiffness_ * null_vect - 1*(2.0 * sqrt(nullspace_stiffness_)) * dq);   
+                Eigen::VectorXd f_back(6);
+                f_back.setZero();
 
-                //  Avoid joint limits
-                tau_joint_limit.setZero(); 
-                if (q(0)>2.85)     { tau_joint_limit(0)=-5; } 
-                if (q(0)<-2.85)    { tau_joint_limit(0)=+5; }
-                if (q(1)>1.7)      { tau_joint_limit(1)=-5; }
-                if (q(1)<-1.7)     { tau_joint_limit(1)=+5; }
-                if (q(2)>2.85)     { tau_joint_limit(2)=-5; }
-                if (q(2)<-2.85)    { tau_joint_limit(2)=+5; }
-                if (q(3)>-0.1)     { tau_joint_limit(3)=-5; }
-                if (q(3)<-3.0)     { tau_joint_limit(3)=+5; }
-                if (q(4)>2.85)     { tau_joint_limit(4)=-5; }
-                if (q(4)<-2.85)    { tau_joint_limit(4)=+5; }
-                if (q(5)>3.7)      { tau_joint_limit(5)=-5; }  
-                if (q(5)<-0.1)     { tau_joint_limit(5)=+5; }
-                if (q(6)>2.8)      { tau_joint_limit(6)=-5; }
-                if (q(6)<-2.8)     { tau_joint_limit(6)=+5; }  
+                if (recv_data.isZero()) { 
+                    tau_task = jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
+                }
+                else if (time_therapist == recv_data(2)) {
+                    tau_task = jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
+                } 
+                else{
+                    double fx = 0.8 * recv_data(0);
+                    double fy = 0.8 * recv_data(1);
+                    f_back << fx, fy, 0, 0, 0, 0;
+                    tau_task = -jacobian.transpose() * f_back + jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
+                }
 
-                tau_d << tau_task + coriolis + tau_nullspace ; 
-                // tau_d << tau_task;
+                time_therapist = recv_data(2);
+
+                // ##########NULL space ##############
+                Eigen::MatrixXd Mass_C = (jacobian * Mass.inverse() * jacobian.transpose()).inverse();
+                Eigen::MatrixXd Nullspace = Eigen::MatrixXd::Identity(7, 7) - Mass.inverse() * jacobian.transpose() * Mass_C * jacobian; 
+            
+                tau_d << tau_task + 1.0 * Nullspace.transpose() * (q_d_nullspace_ - q);
                 tau_d << saturateTorqueRate(tau_d, tau_J_d);
+
+                Eigen::VectorXd vel = jacobian * dq;
 
                 // Output
                 if(index<N){
                     collect_data.row(index).head(3) = position;
                     collect_data.row(index).segment(3,3) = ee_f.head(3);
-                    
+                    collect_data.row(index).segment(6,3) = vel.head(3);            
                 }
-                
                 
 
 
@@ -506,12 +765,13 @@ public:
                     return franka::MotionFinished(cmd);   
                 }    
 
-                if(index >= N+50)          
+                if(index >= N+100)          
                 {   
+                    // clear = 0;
                     std::cout << std::endl << "Collection Finished" << std::endl;   
                     return franka::MotionFinished(cmd);
                     // return cmd;     
-                }   
+                }
                 
                 return cmd;
                      
@@ -524,15 +784,57 @@ public:
         }
 
         robot.automaticErrorRecovery();
-        // receiver.join();     
         return collect_data;
     }
 
-    
+    int move_cartesian(VectorXd position_d) {
+    try {
+        robot.setCollisionBehavior(
+            {{20.0, 20.0, 18.0, 18.0, 16.0, 14.0, 12.0}}, {{20.0, 20.0, 18.0, 18.0, 16.0, 14.0, 12.0}},
+            {{20.0, 20.0, 18.0, 18.0, 16.0, 14.0, 12.0}}, {{20.0, 20.0, 18.0, 18.0, 16.0, 14.0, 12.0}},
+            {{20.0, 20.0, 20.0, 25.0, 25.0, 25.0}}, {{20.0, 20.0, 20.0, 25.0, 25.0, 25.0}},
+            {{20.0, 20.0, 20.0, 25.0, 25.0, 25.0}}, {{20.0, 20.0, 20.0, 25.0, 25.0, 25.0}});
 
+        std::array<double, 16> initial_pose;
+        double time = 0.0;
 
+        double T = 5.0; 
 
+        robot.control([&](const franka::RobotState& robot_state, franka::Duration period) 
+                    -> franka::CartesianPose {
+        time += period.toSec();
 
+        if (time == 0.0) {
+            initial_pose = robot_state.O_T_EE;
+        }
+
+        std::array<double, 16> new_pose = initial_pose;
+
+        // Minimum-jerk 插值系数
+        double tau = std::min(time / T, 1.0);
+        double s = 10 * pow(tau, 3) - 15 * pow(tau, 4) + 6 * pow(tau, 5);
+
+        // 只修改平移部分 (x, y, z)
+        new_pose[12] = initial_pose[12] + s * (position_d[0] - initial_pose[12]);
+        new_pose[13] = initial_pose[13] + s * (position_d[1] - initial_pose[13]);
+        new_pose[14] = initial_pose[14] + s * (position_d[2] - initial_pose[14]);
+
+        if (time >= T) {
+            std::cout << "\nFinished motion, shutting down example" << std::endl;
+            return franka::MotionFinished(new_pose);
+        }
+        return new_pose;
+        });
+    } catch (const franka::Exception& e) {
+        std::cout << e.what() << std::endl;
+        return -1;
+    }
+    return 0;
+    }
+
+    void stop_zmq_instance() {
+        stop_zmq();
+    }
 
 
     /////////////////////////////////////////////////////
@@ -584,7 +886,6 @@ private:
 };  
 
 
-
 namespace py = pybind11;       
 
 PYBIND11_MODULE(franka_patient, m) {
@@ -603,12 +904,18 @@ PYBIND11_MODULE(franka_patient, m) {
 
     m.def("sigint_q_step", &sigint_q_step, R"pbdoc(  
         sigint_q_step  
-        )pbdoc");    
+        )pbdoc");
+
+    // ZMQ
+    m.def("stop_zmq", &stop_zmq, "Stop ZMQ threads and clean up");
 
     py::class_<FrankaPatient>(m, "FrankaPatient", py::dynamic_attr())  
         .def(py::init<const double, const double, const double &>())  
         .def("get_current_state", &FrankaPatient::get_current_state)     
         .def("move_to_target", &FrankaPatient::move_to_target)    
-        .def("move_collect", &FrankaPatient::move_collect); 
+        .def("move_collect", &FrankaPatient::move_collect)
+        .def("move_cartesian", &FrankaPatient::move_cartesian)
+        .def("zero_force", &FrankaPatient::zero_force)
+        .def("stop_zmq", &FrankaPatient::stop_zmq_instance);
 
 }  

@@ -1,1 +1,0 @@
-t,n_1,n_2,n_3euler_1,euler_2,euler_3,euler_1_passive,euler_2_passive,euler_3_passive

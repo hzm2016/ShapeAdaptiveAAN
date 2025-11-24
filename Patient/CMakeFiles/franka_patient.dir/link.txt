@@ -1,1 +1,0 @@
-/usr/bin/c++ -fPIC -flto -shared  -o franka_patient.cpython-39-x86_64-linux-gnu.so CMakeFiles/franka_patient.dir/franka_patient.cpp.o  examples/libexamples_common_lib.a /usr/lib/libfranka.so.0.9.2 -lzmq -lzmq 

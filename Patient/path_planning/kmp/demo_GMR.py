@@ -10,16 +10,16 @@ from GMRbasedGP.utils.gmr import Gmr, plot_gmm
 import sys
 sys.path.append("..")
 
-from .KMP_functions import *    
+from kmp.KMP_functions import *    
 # from ..plot_pred import *    
 import seaborn as sns   
 import copy as cp   
 import argparse   
 
-# import GPy   
-# from GMRbasedGP.utils.gp_coregionalize_with_mean_regression import GPCoregionalizedWithMeanRegression
-# from GMRbasedGP.utils.gmr_mean_mapping import GmrMeanMapping 
-# from GMRbasedGP.utils.gmr_kernels import Gmr_based_kernel
+import GPy   
+from GMRbasedGP.utils.gp_coregionalize_with_mean_regression import GPCoregionalizedWithMeanRegression
+from GMRbasedGP.utils.gmr_mean_mapping import GmrMeanMapping 
+from GMRbasedGP.utils.gmr_kernels import Gmr_based_kernel
 from sklearn.mixture import BayesianGaussianMixture
 
 import math   
